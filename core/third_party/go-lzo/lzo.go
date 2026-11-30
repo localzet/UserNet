@@ -76,9 +76,9 @@ func Decompress1X(r io.Reader, inLen, outLen int) ([]byte, error) {
 
 	for {
 		dst := make([]byte, capacity)
-		decoded, err := anchore.DecompressInto(src, dst)
+		outSize, err := anchore.Decompress(src, dst)
 		if err == nil {
-			return decoded, nil
+			return dst[:outSize], nil
 		}
 		if !errors.Is(err, anchore.ErrOutputOverrun) {
 			return nil, err
