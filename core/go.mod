@@ -6,6 +6,8 @@ toolchain go1.27.4
 
 // The browser fingerprints mihomo names (Firefox 148, Safari 26.3 and up)
 // live on utls' `v1.9.0-mod-meta` branch, which has no tag.
+replace github.com/rasky/go-lzo => ./third_party/go-lzo
+
 replace github.com/metacubex/utls => github.com/metacubex/utls v0.0.0-20261013160100-8853e107ae26
 
 // v0.4.28 plus the darwin dscacheutil reap, see third_party/README.md.
@@ -25,6 +27,7 @@ require (
 	github.com/Yawning/aez v0.0.0-20211027044916-e49e68abd344 // indirect
 	github.com/ajg/form v1.7.1 // indirect
 	github.com/akutz/memconn v0.1.0 // indirect
+	github.com/anchore/go-lzo v0.1.1 // indirect
 	github.com/andybalholm/brotli v1.2.8 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/bodgit/plumbing v1.3.0 // indirect
