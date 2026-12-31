@@ -8,6 +8,7 @@ import 'package:fl_clash/state.dart';
 import 'package:fl_clash/views/connection/connections.dart';
 import 'package:fl_clash/views/connection/requests.dart';
 import 'package:fl_clash/views/dashboard/widgets/connection_stats.dart';
+import 'package:fl_clash/views/dashboard/widgets/connections_table.dart';
 import 'package:fl_clash/views/dns_queries.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -122,6 +123,67 @@ void main() {
     expect(find.text('42'), findsOneWidget);
 
     await teardownCard(tester);
+  });
+
+  testWidgets('hidden counters retain the latest value without repainting', (
+    tester,
+  ) async {
+    final notifier = container.read(requestCountProvider.notifier);
+    final counter = ThrottledCount(
+      provider: requestCountProvider,
+      builder: (_, count) => Text('count:$count'),
+    );
+    Widget app({bool active = true, bool tickers = true}) =>
+        UncontrolledProviderScope(
+          container: container,
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: PageActivityScope(
+              isActive: active,
+              child: TickerMode(enabled: tickers, child: counter),
+            ),
+          ),
+        );
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(app());
+    expect(find.text('count:0'), findsOneWidget);
+
+    // Cancel a queued repaint when the app leaves the foreground.
+    notifier.value = 11;
+    await tester.pump(const Duration(milliseconds: 100));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    notifier.value = 12;
+    await tester.pump(const Duration(seconds: 1));
+    notifier.value = 13;
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('count:0'), findsOneWidget);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(const Duration(milliseconds: 301));
+    expect(find.text('count:13'), findsOneWidget);
+
+    // A hidden page and a fully covered page also keep only the latest count.
+    await tester.pumpWidget(app(active: false));
+    notifier.value = 14;
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('count:13'), findsOneWidget);
+    await tester.pumpWidget(app());
+    await tester.pump(const Duration(milliseconds: 301));
+    expect(find.text('count:14'), findsOneWidget);
+
+    await tester.pumpWidget(app(tickers: false));
+    notifier.value = 15;
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('count:14'), findsOneWidget);
+    await tester.pumpWidget(app());
+    await tester.pump(const Duration(milliseconds: 301));
+    expect(find.text('count:15'), findsOneWidget);
+
+    notifier.value = 16;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('a count too long for a third of a phone is shortened in any '
