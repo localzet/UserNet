@@ -597,8 +597,10 @@ class UpdatingKeys extends _$UpdatingKeys {
   int start(String key, {UpdatingScope scope = UpdatingScope.local}) {
     final operation = ++_operation;
     _operations.putIfAbsent(key, () => <int>{}).add(operation);
+    final previousScope = _scopes[key];
     _scopes[key] = scope;
-    if (!state.contains(key)) {
+    // The sweep also depends on scope, even when the key is already active.
+    if (!state.contains(key) || previousScope != scope) {
       state = {...state, key};
     }
     return operation;
