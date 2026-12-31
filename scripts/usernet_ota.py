@@ -480,16 +480,27 @@ def apply_bundle(bundle: Path, releases_root: Path) -> bool:
                 target = releases_root / platform / "stable.json"
                 if old_manifests[platform] == new_manifests[platform]:
                     continue
-                _atomic_write(target, new_manifests[platform])
+                # A write can fail after os.replace, for example during directory fsync.
+                # Include this platform in rollback before attempting its write.
                 changed_platforms.append(platform)
-        except BaseException:
+                _atomic_write(target, new_manifests[platform])
+        except BaseException as publish_error:
+            rollback_errors = []
             for platform in reversed(changed_platforms):
                 target = releases_root / platform / "stable.json"
                 old_content = old_manifests[platform]
-                if old_content is None:
-                    target.unlink(missing_ok=True)
-                else:
-                    _atomic_write(target, old_content)
+                try:
+                    if old_content is None:
+                        target.unlink(missing_ok=True)
+                    elif not target.exists() or target.read_bytes() != old_content:
+                        _atomic_write(target, old_content)
+                except OSError:
+                    rollback_errors.append(platform)
+            if rollback_errors:
+                raise OtaError(
+                    "OTA publication failed and rollback could not restore: "
+                    + ", ".join(rollback_errors)
+                ) from publish_error
             raise
         return bool(changed_platforms)
 
