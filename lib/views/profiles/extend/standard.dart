@@ -28,7 +28,10 @@ class _StandardContentState extends ConsumerState<StandardContent> {
         builder: (_, ref, _) => RuleForm(
           rule: rule,
           restrictToProfile: true,
-          profileConfig: ref.watch(clashConfigProvider(profileId)).asData?.value,
+          profileConfig: ref
+              .watch(clashConfigProvider(profileId))
+              .asData
+              ?.value,
         ),
       ),
     );
@@ -126,8 +129,10 @@ class _StandardContentState extends ConsumerState<StandardContent> {
             invalidMessageOf: config == null
                 ? null
                 : (rule) => isProfileRuleTarget(rule.ruleTarget, config)
-                ? null
-                : context.appLocalizations.invalidPolicy(rule.ruleTarget ?? ''),
+                      ? null
+                      : context.appLocalizations.invalidPolicy(
+                          rule.ruleTarget ?? '',
+                        ),
             isEditing: selected.isNotEmpty,
             isSelected: selected.contains(rule.id),
             rule: rule,
