@@ -63,9 +63,13 @@ class _TestProfileAddedRules extends ProfileRules {
   _TestProfileAddedRules(this.initial);
 
   final List<Rule> initial;
+  final saved = <Rule>[];
 
   @override
   Stream<List<Rule>> build(int profileId) => Stream.value(initial);
+
+  @override
+  Future<void> persistRule(Rule rule) async => saved.add(rule);
 
   @override
   void order(int oldIndex, int newIndex) {}
@@ -541,6 +545,88 @@ void main() {
     expect(container.read(profilesProvider).first.matchTarget, 'HK');
     expect(find.text('HK'), findsOneWidget);
     expect(tester.takeException(), null);
+  });
+
+  testWidgets('standard added rule selects a profile group only on save', (
+    tester,
+  ) async {
+    final profile = Profile.normal();
+    const previous = Rule(
+      id: 401,
+      content: 'old.example',
+      ruleTarget: 'DIRECT',
+      order: 'a0',
+    );
+    final rules = _TestProfileAddedRules([previous]);
+    final container = _containerFor(
+      tester,
+      profiles: [profile],
+      overrides: [
+        currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
+        profileRulesProvider.overrideWith2((_) => rules),
+        globalRulesProvider.overrideWith(() => _TestGlobalRules(const [])),
+        profileDisabledRuleIdsProvider.overrideWith2(
+          (_) => _TestProfileDisabledRuleIds(const []),
+        ),
+        clashConfigProvider(profile.id).overrideWithValue(
+          const AsyncData(
+            ClashConfig(
+              proxies: [Proxy(name: 'Example node', type: 'ss')],
+              proxyGroups: [
+                ProxyGroup(id: 1, name: 'Group One', type: GroupType.Selector),
+                ProxyGroup(id: 2, name: 'Group Two', type: GroupType.Selector),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: TestApp(
+          child: ProfileIdProvider(
+            profileId: profile.id,
+            child: const Scaffold(
+              body: CustomScrollView(slivers: [StandardContent()]),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.current;
+
+    Future<void> selectGroup() async {
+      await tester.tap(find.byTooltip(l10n.add));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'new.example');
+      await tester.tap(find.text(l10n.splitStrategy));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Group Two').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Group Two').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Group Two'), findsOneWidget);
+    }
+
+    await selectGroup();
+    expect(rules.saved, isEmpty);
+    Navigator.of(tester.element(find.byType(RuleForm))).pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(RuleForm), findsNothing);
+    expect(rules.saved, isEmpty);
+    expect(rules.value, [previous]);
+
+    await selectGroup();
+    await tester.tap(find.widgetWithText(TextButton, l10n.save));
+    await tester.pumpAndSettle();
+    expect(rules.saved, hasLength(1));
+    expect(rules.saved.single.ruleTarget, 'Group Two');
+    expect(rules.saved.single.content, 'new.example');
+    expect(rules.value, contains(previous));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('the global added rules page opens where they are added in a '
