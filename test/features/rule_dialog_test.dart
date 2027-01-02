@@ -253,6 +253,77 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('missing saved group is rejected until a valid target is chosen', (
+    tester,
+  ) async {
+    Rule? result;
+    const original = Rule(
+      id: 8,
+      content: 'old.example',
+      ruleTarget: 'Removed group',
+      order: 'a0',
+    );
+    await tester.pumpWidget(
+      TestApp(
+        wrapInProviderScope: true,
+        overrides: [
+          viewSizeProvider.overrideWithBuild((_, _) => const Size(1200, 800)),
+        ],
+        child: Builder(
+          builder: (context) => FilledButton(
+            onPressed: () async {
+              result = await showFormSheet<Rule>(
+                context: context,
+                builder: (_) => const RuleForm(
+                  rule: original,
+                  restrictToProfile: true,
+                  profileConfig: ClashConfig(
+                    proxyGroups: [
+                      ProxyGroup(
+                        id: 1,
+                        name: 'Current group',
+                        type: GroupType.Selector,
+                      ),
+                      ProxyGroup(
+                        id: 2,
+                        name: 'Unsupported,group',
+                        type: GroupType.Selector,
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.current;
+    expect(find.text('Removed group'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, l10n.save));
+    await tester.pumpAndSettle();
+    expect(_banner(l10n.invalidPolicy('Removed group')), findsOneWidget);
+    expect(result, isNull);
+
+    await tester.tap(find.text(l10n.splitStrategy));
+    await tester.pumpAndSettle();
+    expect(find.text('Unsupported,group'), findsNothing);
+    await tester.ensureVisible(find.text('Current group').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Current group').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, l10n.save));
+    await tester.pumpAndSettle();
+    expect(result?.ruleTarget, 'Current group');
+    expect(result?.id, original.id);
+    expect(result?.order, original.order);
+    expect(result?.content, original.content);
+  });
+
   testWidgets('a payload the core would refuse is held at the field', (
     tester,
   ) async {

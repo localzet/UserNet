@@ -243,12 +243,40 @@ class RuleStatusItem extends StatelessWidget {
   }
 }
 
+/// A standard profile's added rules may name its existing outbound groups.
+bool _isRepresentableRuleTarget(String name) =>
+    name.isNotEmpty &&
+    name == name.trim() &&
+    !name.contains(',') &&
+    !name.contains('\n') &&
+    !name.contains('\r');
+
+bool isProfileRuleTarget(String? target, ClashConfig? config) {
+  if (target == null || !_isRepresentableRuleTarget(target)) {
+    return false;
+  }
+  return RuleTarget.ruleTargets.contains(target) ||
+      target == RuleAction.MATCH.value ||
+      (config?.proxyGroups.any((group) => group.name == target) ?? false) ||
+      (config?.proxies.any((proxy) => proxy.name == target) ?? false);
+}
+
 enum _RuleField { content, target }
 
 class RuleForm extends StatefulWidget {
   final Rule? rule;
 
-  const RuleForm({super.key, this.rule});
+  /// Global rules keep their existing built-in strategy list. Profile rules
+  /// use the current profile's outbound metadata, which may be loading.
+  final bool restrictToProfile;
+  final ClashConfig? profileConfig;
+
+  const RuleForm({
+    super.key,
+    this.rule,
+    this.restrictToProfile = false,
+    this.profileConfig,
+  });
 
   @override
   State<RuleForm> createState() => _RuleFormState();
@@ -304,6 +332,13 @@ class _RuleFormState extends State<RuleForm> {
         message: appLocalizations.splitStrategyNotEmpty,
       );
     }
+    if (widget.restrictToProfile &&
+        !isProfileRuleTarget(_ruleTarget, widget.profileConfig)) {
+      return (
+        field: _RuleField.target,
+        message: appLocalizations.invalidPolicy(_ruleTarget),
+      );
+    }
     return null;
   }
 
@@ -345,7 +380,14 @@ class _RuleFormState extends State<RuleForm> {
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
     final issue = _attempted ? _issue() : null;
-    final targets = [...RuleTarget.ruleTargetNames, RuleAction.MATCH.value];
+    final targets = {
+      ...RuleTarget.ruleTargetNames,
+      RuleAction.MATCH.value,
+      if (widget.restrictToProfile)
+        for (final group
+            in widget.profileConfig?.proxyGroups ?? const <ProxyGroup>[])
+          if (_isRepresentableRuleTarget(group.name)) group.name,
+    };
     return FormPage(
       title: widget.rule != null
           ? appLocalizations.editRule

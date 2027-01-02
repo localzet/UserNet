@@ -21,14 +21,30 @@ class _StandardContentState extends ConsumerState<StandardContent> {
   late int _profileId;
 
   Future<void> _handleAddOrUpdate([Rule? rule]) async {
+    final profileId = _profileId;
     final res = await showFormSheet<Rule>(
       context: context,
-      builder: (_) => RuleForm(rule: rule),
+      builder: (_) => Consumer(
+        builder: (_, ref, _) => RuleForm(
+          rule: rule,
+          restrictToProfile: true,
+          profileConfig: ref.watch(clashConfigProvider(profileId)).asData?.value,
+        ),
+      ),
     );
-    if (res == null) {
+    if (res == null || !mounted || _profileId != profileId) {
       return;
     }
-    ref.read(profileRulesProvider(_profileId).notifier).put(res);
+    // A profile may have refreshed while the form was open.
+    final config = ref.read(clashConfigProvider(profileId)).asData?.value;
+    if (!isProfileRuleTarget(res.ruleTarget, config)) {
+      dialogs.showNotifier(
+        context.appLocalizations.invalidPolicy(res.ruleTarget ?? ''),
+        level: MessageLevel.error,
+      );
+      return;
+    }
+    ref.read(profileRulesProvider(profileId).notifier).put(res);
   }
 
   void _handleQuickActions() {
@@ -91,7 +107,12 @@ class _StandardContentState extends ConsumerState<StandardContent> {
     BaseNavigator.push(context, _EditGlobalAddedRules(_profileId));
   }
 
-  Widget _buildRuleItem(List<Rule> rules, int index, Set<dynamic> selected) {
+  Widget _buildRuleItem(
+    List<Rule> rules,
+    int index,
+    Set<dynamic> selected,
+    ClashConfig? config,
+  ) {
     final rule = rules[index];
     return ReorderableDelayedDragStartListener(
       key: ObjectKey(rule),
@@ -102,6 +123,11 @@ class _StandardContentState extends ConsumerState<StandardContent> {
           margin: const EdgeInsets.symmetric(horizontal: 16),
           child: RuleItem(
             hasMatch: true,
+            invalidMessageOf: config == null
+                ? null
+                : (rule) => isProfileRuleTarget(rule.ruleTarget, config)
+                ? null
+                : context.appLocalizations.invalidPolicy(rule.ruleTarget ?? ''),
             isEditing: selected.isNotEmpty,
             isSelected: selected.contains(rule.id),
             rule: rule,
@@ -123,6 +149,7 @@ class _StandardContentState extends ConsumerState<StandardContent> {
     _profileId = ProfileIdProvider.of(context)!.profileId;
     final addedRules = ref.watch(profileRulesProvider(_profileId)).value ?? [];
     final selectedRules = ref.watch(itemsProvider(_key));
+    final config = ref.watch(clashConfigProvider(_profileId)).asData?.value;
     return CommonPopScope(
       onPop: selectedRules.isEmpty
           ? null
@@ -168,9 +195,9 @@ class _StandardContentState extends ConsumerState<StandardContent> {
           SliverReorderableList(
             itemCount: addedRules.length,
             itemBuilder: (_, index) =>
-                _buildRuleItem(addedRules, index, selectedRules),
+                _buildRuleItem(addedRules, index, selectedRules, config),
             proxyDecorator: (child, index, animation) => commonProxyDecorator(
-              _buildRuleItem(addedRules, index, selectedRules),
+              _buildRuleItem(addedRules, index, selectedRules, config),
               index,
               animation,
             ),
