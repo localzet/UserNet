@@ -13,6 +13,8 @@ mixin ActivePollingMixin<T extends StatefulWidget>
   bool _isForeground = false;
   bool _isPageActive = true;
   bool _isPolling = false;
+  bool _pollInFlight = false;
+  int? _queuedPollGeneration;
   int _pollGeneration = 0;
 
   Duration get pollInterval;
@@ -87,6 +89,7 @@ mixin ActivePollingMixin<T extends StatefulWidget>
   void stopPolling() {
     _isPolling = false;
     _pollGeneration++;
+    _queuedPollGeneration = null;
     _pollTimer?.cancel();
     _pollTimer = null;
   }
@@ -117,6 +120,16 @@ mixin ActivePollingMixin<T extends StatefulWidget>
   }
 
   Future<void> _runPoll(int generation) async {
+    if (!_isCurrentPoll(generation)) {
+      return;
+    }
+    if (_pollInFlight) {
+      // A stopped generation may still be finishing an asynchronous read.
+      // Coalesce resume requests rather than starting parallel reads.
+      _queuedPollGeneration = generation;
+      return;
+    }
+    _pollInFlight = true;
     try {
       await poll(() => _isCurrentPoll(generation));
     } catch (error) {
@@ -125,7 +138,12 @@ mixin ActivePollingMixin<T extends StatefulWidget>
         logLevel: LogLevel.warning,
       );
     } finally {
-      if (_isCurrentPoll(generation)) {
+      _pollInFlight = false;
+      final queued = _queuedPollGeneration;
+      _queuedPollGeneration = null;
+      if (queued != null && _isCurrentPoll(queued)) {
+        unawaited(_runPoll(queued));
+      } else if (_isCurrentPoll(generation)) {
         _schedulePoll(generation);
       }
     }

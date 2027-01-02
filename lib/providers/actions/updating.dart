@@ -8,17 +8,28 @@ class UpdatingAction extends _$UpdatingAction {
   Timer? _sweepTimer;
   final _elapsed = <String, Duration>{};
 
+  @visibleForTesting
+  bool get hasSweepTimer => _sweepTimer?.isActive ?? false;
+
   @override
   void build() {
     ref.onDispose(_cancelSweep);
-    ref.listen(updatingKeysProvider, (_, next) {
-      _elapsed.removeWhere((key, _) => !next.contains(key));
-      if (next.isEmpty) {
-        _cancelSweep();
-        return;
-      }
-      _sweepTimer ??= Timer.periodic(updatingSweepInterval, (_) => _sweep());
-    });
+    ref.listen(updatingKeysProvider, (_, next) => _syncSweep(next));
+    _syncSweep(ref.read(updatingKeysProvider));
+  }
+
+  void _syncSweep(Set<String> keys) {
+    final notifier = ref.read(updatingKeysProvider.notifier);
+    final coreKeys = keys
+        .where((key) => notifier.scopeOf(key) == UpdatingScope.core)
+        .toSet();
+    _elapsed.removeWhere((key, _) => !coreKeys.contains(key));
+    // Local updates have no stale timeout; a periodic sweep would do no work.
+    if (coreKeys.isEmpty) {
+      _cancelSweep();
+      return;
+    }
+    _sweepTimer ??= Timer.periodic(updatingSweepInterval, (_) => _sweep());
   }
 
   void _cancelSweep() {

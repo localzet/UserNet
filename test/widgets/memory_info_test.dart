@@ -210,6 +210,76 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('MemoryInfo does not overlap reads across pause and resume', (
+    tester,
+  ) async {
+    final requests = <Completer<MemorySnapshot>>[];
+    var active = 0;
+    var peakActive = 0;
+
+    Future<MemorySnapshot> readMemory() async {
+      final request = Completer<MemorySnapshot>();
+      requests.add(request);
+      active++;
+      if (active > peakActive) {
+        peakActive = active;
+      }
+      try {
+        return await request.future;
+      } finally {
+        active--;
+      }
+    }
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(
+      TestApp(
+        wrapInProviderScope: true,
+        child: MemoryInfo(memoryReader: readMemory),
+        homeBuilder: (child) => Scaffold(body: child),
+      ),
+    );
+    await tester.pump();
+    expect(requests, hasLength(1));
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 4));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    final beforeFirstCompletes = requests.length;
+
+    // A previous generation can still be finishing a real asynchronous read.
+    // On resumption, do not start a parallel read while it is outstanding.
+    requests.first.complete(const MemorySnapshot(app: 1));
+    await tester.pump();
+    final afterFirstCompletes = requests.length;
+
+    for (final request in requests.skip(1).toList()) {
+      if (!request.isCompleted) {
+        request.complete(const MemorySnapshot(app: 2));
+      }
+    }
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    final nextPoll = requests.length;
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    for (final request in requests) {
+      if (!request.isCompleted) {
+        request.complete(const MemorySnapshot(app: 3));
+      }
+    }
+    await tester.pump(const Duration(seconds: 4));
+
+    expect(beforeFirstCompletes, 1);
+    expect(afterFirstCompletes, 2);
+    expect(peakActive, 1);
+    expect(nextPoll, 3);
+    expect(requests, hasLength(3));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('MemoryInfo keeps polling after a failed read', (tester) async {
     var readCount = 0;
 

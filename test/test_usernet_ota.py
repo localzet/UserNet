@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "usernet_ota.py"
@@ -53,6 +54,80 @@ class UserNetOtaTests(unittest.TestCase):
                 json.loads((bundle / platform / "stable.json").read_text()),
                 json.loads((destination / platform / "stable.json").read_text()),
             )
+
+    def test_publish_restores_all_manifests_after_write_failure(self):
+        old_bundle, _, _ = self.prepare("old", 2026112201)
+        new_bundle, _, _ = self.prepare("new", 2026112202)
+        original_write = ota._atomic_write
+        for existing in (False, True):
+            for failing_platform in ota.PLATFORMS:
+                for after_write in (False, True):
+                    with self.subTest(existing=existing, platform=failing_platform,
+                                      after_write=after_write):
+                        destination = self.root / f"release-{existing}-{failing_platform}-{after_write}"
+                        if existing:
+                            ota.apply_bundle(old_bundle, destination)
+                        old = {
+                            platform: (destination / platform / "stable.json").read_bytes()
+                            if existing else None
+                            for platform in ota.PLATFORMS
+                        }
+                        failure_injected = False
+
+                        def write_with_failure(target, content):
+                            nonlocal failure_injected
+                            if target.parent.name == failing_platform and not failure_injected:
+                                failure_injected = True
+                                if after_write:
+                                    original_write(target, content)
+                                raise OSError("simulated storage error")
+                            original_write(target, content)
+
+                        with patch.object(ota, "_atomic_write", side_effect=write_with_failure):
+                            with self.assertRaisesRegex(OSError, "simulated storage error"):
+                                ota.apply_bundle(new_bundle, destination)
+                        self.assertTrue(failure_injected)
+                        for platform in ota.PLATFORMS:
+                            manifest = destination / platform / "stable.json"
+                            if old[platform] is None:
+                                self.assertFalse(manifest.exists())
+                            else:
+                                self.assertEqual(old[platform], manifest.read_bytes())
+
+                        # The next attempt publishes one consistent version.
+                        self.assertTrue(ota.apply_bundle(new_bundle, destination))
+                        for platform in ota.PLATFORMS:
+                            self.assertEqual(
+                                (new_bundle / platform / "stable.json").read_bytes(),
+                                (destination / platform / "stable.json").read_bytes(),
+                            )
+                        self.assertFalse(ota.apply_bundle(new_bundle, destination))
+
+    def test_publish_reports_incomplete_rollback_and_restores_other_platforms(self):
+        old_bundle, _, _ = self.prepare("old", 2026112201)
+        new_bundle, _, _ = self.prepare("new", 2026112202)
+        destination = self.root / "releases"
+        ota.apply_bundle(old_bundle, destination)
+        original_write = ota._atomic_write
+        old = {
+            platform: (destination / platform / "stable.json").read_bytes()
+            for platform in ota.PLATFORMS
+        }
+
+        def write_with_failure(target, content):
+            if target.parent.name == "windows":
+                if content == old["windows"]:
+                    raise OSError("simulated rollback storage error")
+                original_write(target, content)
+                raise OSError("simulated publication storage error")
+            original_write(target, content)
+
+        with patch.object(ota, "_atomic_write", side_effect=write_with_failure):
+            with self.assertRaisesRegex(ota.OtaError, "rollback could not restore: windows"):
+                ota.apply_bundle(new_bundle, destination)
+        for platform in ("android", "linux", "macos"):
+            self.assertEqual(old[platform], (destination / platform / "stable.json").read_bytes())
+        self.assertNotEqual(old["windows"], (destination / "windows" / "stable.json").read_bytes())
 
     def test_signer_compose_mounts_the_ota_state_root(self):
         compose = SCRIPT.parents[1] / "release-signer" / "compose.yml"

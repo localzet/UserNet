@@ -1,6 +1,7 @@
 import 'package:fl_clash/common/fixed.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/providers/action.dart';
 import 'package:fl_clash/providers/app.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -494,6 +495,48 @@ void main() {
       notifier.stop(key, stale);
 
       expect(container.read(isUpdatingProvider(key)), isTrue);
+    });
+
+    testWidgets('stale sweep exists only while a Core update is active', (
+      tester,
+    ) async {
+      final notifier = container.read(updatingKeysProvider.notifier);
+      notifier.start('local');
+      final action = container.read(updatingActionProvider.notifier);
+      expect(action.hasSweepTimer, isFalse);
+      await tester.pump(updatingStaleTimeout + updatingSweepInterval);
+      expect(container.read(isUpdatingProvider('local')), isTrue);
+
+      notifier.start('core', scope: UpdatingScope.core);
+      expect(action.hasSweepTimer, isTrue);
+      await tester.pump(updatingStaleTimeout + updatingSweepInterval);
+      expect(container.read(isUpdatingProvider('core')), isFalse);
+      expect(action.hasSweepTimer, isFalse);
+      expect(container.read(isUpdatingProvider('local')), isTrue);
+
+      // A repeated key can change scope without changing the visible key set.
+      notifier.start('local', scope: UpdatingScope.core);
+      expect(action.hasSweepTimer, isTrue);
+      notifier.start('local');
+      expect(action.hasSweepTimer, isFalse);
+      notifier.stopKeys(['local']);
+      // Let the auto-dispose task from the final provider read complete.
+      await tester.pump(Duration.zero);
+      expect(action.hasSweepTimer, isFalse);
+    });
+
+    testWidgets('a sweep created after a Core update still tracks it', (
+      tester,
+    ) async {
+      final notifier = container.read(updatingKeysProvider.notifier);
+      notifier.start('core', scope: UpdatingScope.core);
+      final action = container.read(updatingActionProvider.notifier);
+      expect(action.hasSweepTimer, isTrue);
+      await tester.pump(updatingStaleTimeout + updatingSweepInterval);
+      expect(container.read(isUpdatingProvider('core')), isFalse);
+      expect(action.hasSweepTimer, isFalse);
+      await tester.pump(Duration.zero);
+      expect(action.hasSweepTimer, isFalse);
     });
 
     test('a core disconnect only discards the core scope', () {

@@ -164,35 +164,67 @@ class ThrottledCount extends ConsumerStatefulWidget {
   ConsumerState<ThrottledCount> createState() => _ThrottledCountState();
 }
 
-class _ThrottledCountState extends ConsumerState<ThrottledCount> {
+class _ThrottledCountState extends ConsumerState<ThrottledCount>
+    with WidgetsBindingObserver {
   late var _count = ref.read(widget.provider);
   late var _latest = _count;
   Timer? _repaint;
   var _active = true;
+  var _foreground = false;
+  var _pageActive = true;
+
+  bool get _canRepaint => mounted && _active && _foreground && _pageActive;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     ref.listenManual(widget.provider, (_, next) {
       _latest = next;
-      if (!_active) {
-        return;
-      }
-      _repaint ??= Timer(renderThrottleDuration, _showLatest);
+      _syncRepaint();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _pageActive =
+        PageActivityScope.isActiveOf(context) &&
+        TickerMode.valuesOf(context).enabled;
+    _syncRepaint();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    _foreground = state == AppLifecycleState.resumed;
+    _syncRepaint();
+  }
+
+  // Hidden UI keeps the latest counter without scheduling repaint work.
+  void _syncRepaint() {
+    if (!_canRepaint || _count == _latest) {
+      _repaint?.cancel();
+      _repaint = null;
+      return;
+    }
+    _repaint ??= Timer(renderThrottleDuration, _showLatest);
   }
 
   void _showLatest() {
     _repaint = null;
-    setState(() => _count = _latest);
+    if (_canRepaint && _count != _latest) {
+      setState(() => _count = _latest);
+    }
   }
 
   // A card can stay deactivated across timer ticks; a repaint there throws.
   @override
   void deactivate() {
     _active = false;
-    _repaint?.cancel();
-    _repaint = null;
+    _syncRepaint();
     super.deactivate();
   }
 
@@ -200,11 +232,12 @@ class _ThrottledCountState extends ConsumerState<ThrottledCount> {
   void activate() {
     super.activate();
     _active = true;
-    _count = _latest;
+    _syncRepaint();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _repaint?.cancel();
     super.dispose();
   }
