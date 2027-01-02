@@ -83,6 +83,47 @@ def resolve_tag_commit(repository: str, tag: str, token: str) -> str | None:
     raise ReleaseTagError("GitHub release tag nesting is too deep")
 
 
+def ensure_tag_commit(repository: str, tag: str, source_commit: str, token: str) -> str:
+    """Reserve an absent release tag; never move or delete an existing ref."""
+    if not COMMIT_SHA.fullmatch(source_commit):
+        raise ReleaseTagError("Invalid source commit")
+    current = resolve_tag_commit(repository, tag, token)
+    if current is not None:
+        if current != source_commit:
+            raise ReleaseTagError("Existing release tag targets a different source commit")
+        return current
+
+    request = Request(
+        f"{GITHUB_API}/repos/{repository}/git/refs",
+        data=json.dumps({"ref": f"refs/tags/{tag}", "sha": source_commit}).encode(),
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "UserNet-release-workflow",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            if response.status != 201:
+                raise ReleaseTagError("GitHub did not create the release tag")
+    except HTTPError as error:
+        # A concurrent creator may have won. Only exact readback is acceptable.
+        status = error.code
+        error.close()
+        if status != 422:
+            raise ReleaseTagError(f"GitHub tag creation returned HTTP {status}") from error
+    except (OSError, URLError) as error:
+        raise ReleaseTagError("GitHub tag creation request failed") from error
+
+    current = resolve_tag_commit(repository, tag, token)
+    if current != source_commit:
+        raise ReleaseTagError("Created release tag does not target the source commit")
+    return current
+
+
 def validate_tag_target(
     tag_commit: str | None,
     source_commit: str,
@@ -107,6 +148,10 @@ def main() -> int:
     resolve = commands.add_parser("resolve-tag-commit")
     resolve.add_argument("repository")
     resolve.add_argument("tag")
+    ensure = commands.add_parser("ensure-tag-commit")
+    ensure.add_argument("repository")
+    ensure.add_argument("tag")
+    ensure.add_argument("--source-commit", required=True)
     validate = commands.add_parser("validate-tag-target")
     validate.add_argument("--tag-commit")
     validate.add_argument("--source-commit", required=True)
@@ -122,6 +167,13 @@ def main() -> int:
                 os.environ.get("GH_TOKEN", ""),
             )
             print(commit or "")
+        elif args.command == "ensure-tag-commit":
+            print(ensure_tag_commit(
+                args.repository,
+                args.tag,
+                args.source_commit,
+                os.environ.get("GH_TOKEN", ""),
+            ))
         else:
             validate_tag_target(
                 args.tag_commit,

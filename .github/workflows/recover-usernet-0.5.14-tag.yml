@@ -1,0 +1,113 @@
+name: Recover immutable UserNet 0.5.14 tag
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/recover-usernet-0.5.14-tag.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: usernet-0.5.14-tag-recovery
+  cancel-in-progress: false
+
+jobs:
+  recover-tag:
+    if: github.repository == 'localzet/UserNet' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    environment: usernet-production
+    permissions:
+      actions: read
+      contents: write
+    env:
+      TAG: v0.5.14
+      ORIGINAL_SHA: 9747f5648a2b0a520b552fc33f52ffe9da353782
+      ORIGINAL_RUN: '53307545420'
+      DRAFT_ID: '507699005'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: 9747f5648a2b0a520b552fc33f52ffe9da353782
+          path: original-source
+      - name: Verify the original workflow and hidden draft metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C original-source rev-parse HEAD)" = "$ORIGINAL_SHA"
+          test "$(sed -n 's/^version: //p' original-source/pubspec.yaml)" = '0.5.14+2027010201'
+          mkdir -p "$RUNNER_TEMP/recovery"
+          dir="$RUNNER_TEMP/recovery"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL_RUN" > "$dir/run.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" > "$dir/release.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL_RUN/artifacts?per_page=100" > "$dir/artifacts.json"
+          awk -v version='0.5.14' '
+            $0 ~ "^## " version "([[:space:]]|$)" { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+            END { if (!found) exit 1 }
+          ' original-source/CHANGELOG.md > "$dir/notes.md"
+          test -s "$dir/notes.md"
+          cat >> "$dir/notes.md" <<'EOF'
+
+          ### macOS installation
+          These macOS packages are not signed with Developer ID or notarized. On first launch, approve UserNet in System Settings → Privacy & Security.
+          EOF
+          python3 scripts/usernet_recover_0514.py \
+            --run "$dir/run.json" \
+            --release "$dir/release.json" \
+            --artifacts "$dir/artifacts.json" \
+            --notes "$dir/notes.md"
+      - name: Compare original workflow artifacts and draft bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/recovery"
+          mkdir -p "$dir/draft" "$dir/workflow"
+          # Download by verified asset IDs: this draft has no physical tag yet.
+          while IFS=$'\t' read -r asset_id name; do
+            [[ "$asset_id" =~ ^[0-9]+$ ]]
+            case "$name" in
+              usernet-stable-0.5.14-2027010201.apk|usernet-stable-0.5.14-2027010201.deb|usernet-stable-0.5.14-2027010201-windows-amd64-setup.exe|usernet-stable-0.5.14-2027010201-macos-arm64.dmg|usernet-stable-0.5.14-2027010201-macos-amd64.dmg|SHA256SUMS.txt|usernet-release-origin.txt) ;;
+              *) echo "Unexpected draft asset name." >&2; exit 1 ;;
+            esac
+            gh api --method GET --header 'Accept: application/octet-stream' \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "$dir/draft/$name"
+          done < <(jq -r '.assets[] | [.id, .name] | @tsv' "$dir/release.json")
+          for name in usernet-android-apk usernet-linux-deb usernet-windows-x64 usernet-macos-arm64 usernet-macos-amd64; do
+            gh run download "$ORIGINAL_RUN" --repo "$GITHUB_REPOSITORY" \
+              --name "$name" --dir "$dir/workflow/$name"
+          done
+          # Refetch metadata and reject replacement of the draft assets.
+          gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" > "$dir/release-after.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL_RUN/artifacts?per_page=100" > "$dir/artifacts-after.json"
+          asset_identity='.assets | map({id,name,size,state,digest}) | sort_by(.name)'
+          cmp -s <(jq -S "$asset_identity" "$dir/release.json") \
+            <(jq -S "$asset_identity" "$dir/release-after.json")
+          python3 scripts/usernet_recover_0514.py \
+            --run "$dir/run.json" \
+            --release "$dir/release-after.json" \
+            --artifacts "$dir/artifacts-after.json" \
+            --notes "$dir/notes.md" \
+            --draft "$dir/draft" \
+            --downloaded "$dir/workflow"
+      - name: Reserve only the exact original immutable tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(python3 scripts/usernet_release.py ensure-tag-commit \
+            "$GITHUB_REPOSITORY" "$TAG" --source-commit "$ORIGINAL_SHA")"
+          test "$actual" = "$ORIGINAL_SHA"
+          echo "Reserved original $TAG tag. Re-run all jobs of original workflow run $ORIGINAL_RUN for OTA resume."
