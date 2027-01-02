@@ -34,7 +34,12 @@ environment, audience, and event claims configured in `signer.env`.
 
 ## Release recovery
 
-Rerun a failed release from the same `main` commit. If its GitHub draft is
+The release workflow reserves a missing Git tag at the exact source commit
+before creating its hidden draft. It never retargets a tag or replaces existing
+draft assets. An incomplete draft fails closed and needs separate review.
+
+Rerun the entire failed workflow from the same `main` commit, including its
+release-plan job (not merely the failed publication job). If its GitHub draft is
 complete, the workflow verifies its source commit and checksums, then resumes
 with those original artifacts. If OTA already contains the release build, the
 workflow verifies that the draft assets, public manifests, downloadable files,

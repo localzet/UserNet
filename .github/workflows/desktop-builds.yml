@@ -147,8 +147,8 @@ jobs:
               echo 'mode=resume' >> "$GITHUB_OUTPUT"
               echo "A complete draft $tag already exists; this run will resume using its original release assets."
             else
-              echo 'mode=normal' >> "$GITHUB_OUTPUT"
-              echo "Draft $tag is incomplete; OTA has not started, so this run will replace it with the verified build."
+              echo "Draft $tag is incomplete; refusing to replace existing release assets." >&2
+              exit 1
             fi
           elif gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $tag is already published; increment the version before publishing." >&2
@@ -478,7 +478,7 @@ jobs:
             echo 'Release draft notes differ from the original source commit.' >&2
             exit 1
           fi
-      - name: Create or refresh hidden GitHub release draft
+      - name: Create hidden GitHub release draft
         if: needs.release-plan.outputs.mode == 'normal'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -489,27 +489,25 @@ jobs:
           shopt -s nullglob
           assets=("$RUNNER_TEMP/usernet-release/release-assets/"*)
           test "${#assets[@]}" -gt 0
-          if release_json="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null)"; then
-            if [[ "$(jq -r '.isDraft' <<< "$release_json")" != true ]]; then
-              echo "Refusing to replace published release $tag." >&2
-              exit 1
-            fi
-            while IFS= read -r asset_name; do
-              gh release delete-asset "$tag" "$asset_name" \
-                --repo "$GITHUB_REPOSITORY" --yes
-            done < <(jq -r '.assets[].name' <<< "$release_json")
-            gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$tag" "${assets[@]}" \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --draft \
-              --title "UserNet $USERNET_RELEASE_VERSION" \
-              --notes-file "$RUNNER_TEMP/release-notes.md"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; rerun the entire workflow to recover it." >&2
+            exit 1
           fi
+          # A draft alone does not materialize its tag. Reserve an immutable
+          # ref before creating the draft, with the original workflow SHA.
+          tag_commit="$(python3 scripts/usernet_release.py ensure-tag-commit \
+            "$GITHUB_REPOSITORY" "$tag" --source-commit "$GITHUB_SHA")"
+          test "$tag_commit" = "$GITHUB_SHA"
+          gh release create "$tag" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --target "$GITHUB_SHA" \
+            --draft \
+            --title "UserNet $USERNET_RELEASE_VERSION" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/usernet-release-origin.txt"
           gh release upload "$tag" "$RUNNER_TEMP/usernet-release-origin.txt" \
-            --repo "$GITHUB_REPOSITORY" --clobber
+            --repo "$GITHUB_REPOSITORY"
           tag_commit="$(python3 scripts/usernet_release.py resolve-tag-commit "$GITHUB_REPOSITORY" "$tag")"
           if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
             echo "Release tag $tag does not target the release source commit." >&2
